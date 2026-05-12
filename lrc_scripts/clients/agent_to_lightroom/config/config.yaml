@@ -13,7 +13,7 @@ socket:
 # HTTP server settings
 http:
   host: "127.0.0.1"
-  port: 8888
+  port: 7777
   timeout: 30
 
 # Connection settings

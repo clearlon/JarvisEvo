@@ -31,7 +31,7 @@ def send_photo_request_local(photo_path, lua_path, url, timeout):
     """Send request with file paths (local mode)"""
     payload = {
         "photo_path": photo_path,
-        "lua_path": lua_path
+        "xmp_path": lua_path
     }
     
     print("Sending request in local mode (file paths only)...")

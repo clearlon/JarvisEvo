@@ -250,7 +250,7 @@ class LightroomManager:
     
     async def _get_task_result(self, task_id: str, task_name: str) -> str:
         """
-        Get task processing result - read local file directly from LIGHTROOM_RESULTS_DIR
+        Get task processing result - read local file from LIGHTROOM_RESULTS_DIR, fallback to server download endpoint
         
         Args:
             task_id (str): Task identifier
@@ -259,7 +259,11 @@ class LightroomManager:
         Returns:
             str: Path to the result file
         """
-        task_result_dir = Path(self.results_base_dir) / task_id
+        if self.results_base_dir:
+            task_result_dir = Path(self.results_base_dir) / task_id
+        else:
+            task_result_dir = Path(self.temp_base_dir) / "results" / task_id
+        task_result_dir.mkdir(parents=True, exist_ok=True)
         
         # Grace period and polling interval
         grace_wait_seconds = float(os.getenv('LIGHTROOM_RESULT_GRACE_WAIT', '120.0'))
@@ -273,26 +277,44 @@ class LightroomManager:
             task_result_dir / f"processed_{task_id}.jpg"
         ]
         
-        start_time = time.time()
-        while True:
-            result_file = None
-            for candidate in candidate_files:
-                if candidate.exists() and candidate.stat().st_size > 0:
-                    result_file = candidate
-                    break
-            
-            if result_file is not None:
-                logger.info(f"{task_name} found result file: {result_file}")
-                return str(result_file)
-            
-            elapsed = time.time() - start_time
-            if elapsed >= grace_wait_seconds:
-                if task_result_dir.exists():
+        download_url = f"{self.server_url}/api/download_task_result/{task_id}"
+        download_target = task_result_dir / "processed.jpg"
+        timeout = aiohttp.ClientTimeout(total=min(self.request_timeout, 60.0))
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            start_time = time.time()
+            while True:
+                result_file = None
+                for candidate in candidate_files:
+                    if candidate.exists() and candidate.stat().st_size > 0:
+                        result_file = candidate
+                        break
+                
+                if result_file is not None:
+                    logger.info(f"{task_name} found result file: {result_file}")
+                    return str(result_file)
+
+                try:
+                    async with session.get(download_url) as response:
+                        if response.status == 200:
+                            tmp_path = download_target.with_suffix(".tmp")
+                            with open(tmp_path, "wb") as f:
+                                async for chunk in response.content.iter_chunked(1024 * 1024):
+                                    f.write(chunk)
+                            tmp_path.replace(download_target)
+                            if download_target.exists() and download_target.stat().st_size > 0:
+                                logger.info(f"{task_name} downloaded result file: {download_target}")
+                                return str(download_target)
+                        elif response.status not in (404,):
+                            error_text = await response.text()
+                            logger.warning(f"{task_name} download_task_result unexpected status {response.status}: {error_text}")
+                except Exception as e:
+                    logger.info(f"{task_name} download_task_result failed: {e}")
+
+                elapsed = time.time() - start_time
+                if elapsed >= grace_wait_seconds:
                     files = list(task_result_dir.glob('*'))
-                    logger.error(f"{task_name} result directory exists but no valid files: {task_result_dir}")
+                    logger.error(f"{task_name} result not available: {task_result_dir}")
                     logger.error(f"Directory contents: {[f.name for f in files]}")
-                else:
-                    logger.error(f"{task_name} result directory does not exist: {task_result_dir}")
-                raise Exception(f"Task {task_id} result file does not exist (waited {elapsed:.1f}s)")
-            
-            await asyncio.sleep(poll_interval_seconds)
+                    raise Exception(f"Task {task_id} result file does not exist (waited {elapsed:.1f}s)")
+                
+                await asyncio.sleep(poll_interval_seconds)
